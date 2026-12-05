@@ -14,7 +14,7 @@ export function vote(g,id,i,value){
 }
 export function advance(g,act){
   const phase=p=>{g.phase=p;g.i=0;g.open=false};
-  if(g.phase==='lobby'&&act==='start'&&g.players.length===8) phase('quiz');
+  if(g.phase==='lobby'&&act==='start'&&g.players.length>0) phase('quiz');
   else if(g.phase==='quiz'||g.phase==='poll'){
     const quiz=g.phase==='quiz';
     if(act==='reveal'){g.open=true;return}

@@ -1,5 +1,5 @@
 import {questions,polls} from './content.mjs';
-import {teams,createGame,join,vote,advance,view} from './game.mjs';
+import {teams,createGame,join,vote,advance,view} from './game.mjs?v=3';
 const $=s=>document.querySelector(s), stage=$('#stage'), params=new URLSearchParams(location.search);
 const room=(params.get('room')||'').toUpperCase(), role=params.get('role')||'player';
 const host=role==='host', tv=role==='tv', key='devchata27:'+room+':';
@@ -13,13 +13,13 @@ function url(r,code=room){const u=new URL(location.pathname,location.origin);u.s
 function status(s){$('#status').textContent=s}
 function notice(s=''){error=s;$('#notice').textContent=s}
 function title(k,h){return '<p class="kicker">'+k+'</p><h2>'+h+'</h2>'}
-function registerForm(){return '<form id="register" class="form"><label>Ваше имя<input name="name" required maxlength="32" autocomplete="given-name"></label><label>Команда<select name="team"><option value="0">Мама</option><option value="1">Дочка</option></select></label><button>Занять место</button></form>'}
+function registerForm(){return '<form id="register" class="form"><label>Ваше имя<input name="name" required maxlength="32" autocomplete="given-name"></label><label>Команда<select name="team"><option value="0">Мама</option><option value="1">Дочка</option></select></label>'+(host?'<button value="start">Начать игру</button><button class="light">Собрать участниц по QR-коду</button>':'<button>Занять место</button>')+'</form>'}
 function invites(){const q=qrcode(0,'M');q.addData(url('player'));q.make();return '<img class="qr" alt="QR-код для входа с телефона" src="'+q.createDataURL(7,28)+'"><p>Код комнаты <strong class="room">'+room+'</strong></p><a class="invite" href="'+url('player')+'">Ссылка для участниц</a>'}
 function lobby(){
-  return title('Новогодняя вечеринка','Собираемся вместе')+(host||tv?invites():'')+
+  return title('Новогодняя вечеринка','Собираемся вместе')+(host?actions(button('start','Начать игру')):'')+(host||tv?invites():'')+
     (host?'<div class="actions"><a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'+button('copytv','Скопировать ссылку ТВ',true)+'</div>':'')+
     '<div class="columns">'+teams.map((team,t)=>'<section><h3>'+team+' · '+state.players.filter(p=>p.team===t).length+'/'+[3,5][t]+'</h3><p>'+state.players.filter(p=>p.team===t).map(p=>escape(p.name)).join(', ')+'</p></section>').join('')+'</div>'+
-    (host?actions(button('start','Начать обмен поколениями',false,state.players.length!==8)):'<p>Ведущая начнёт игру, когда все соберутся.</p>');
+    (host?'':'<p>Ведущая начнёт игру, когда все соберутся.</p>');
 }
 function controls(){
   if(!host)return '';
@@ -56,7 +56,7 @@ function render(){
  const list=arr=>arr.length?arr.map(i=>'<p>'+escape(polls[i])+'</p>').join(''):'<p>Таких ответов пока нет.</p>';
  switch(state.phase){
  case 'lobby':stage.innerHTML=lobby();break;
- case 'quiz':stage.innerHTML=quiz();break;
+ case 'quiz':stage.innerHTML=quiz()+(host||tv?'<details><summary>Подключить участниц</summary>'+invites()+(host?actions('<a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'):'')+'</details>':'');break;
  case 'poll':stage.innerHTML=poll();break;
  case 'scores':stage.innerHTML=title('Обмен поколениями','Наши результаты')+'<div class="columns">'+state.scores.map(s=>'<section><p>'+s.name+'</p><div class="result">'+(s.pct===null?'—':s.pct+'%')+'</div><h3>'+s.rank+'</h3><p>'+s.hits+' из '+s.n+' оценённых</p></section>').join('')+'</div>'+(host?actions(button('start','Перейти к голосованию')):'');break;
  case 'summary':stage.innerHTML=title('Стрём или норм?','Как совпали наши взгляды')+'<p class="result">'+(state.summary.pct===null?'—':state.summary.pct+'%')+'</p><p>Совпадение ответов в парах «мама и дочка» по раскрытым вопросам.</p><div class="columns"><section><h3>Самые спорные</h3>'+list(state.summary.split)+'</section><section><h3>Все восемь заодно</h3>'+list(state.summary.unanimous)+'</section></div>'+(host?actions(button('next','Открыть поздравление')):'');break;
@@ -144,7 +144,7 @@ document.addEventListener('submit',e=>{
  e.preventDefault();const f=new FormData(e.target);
  if(e.target.id==='enter'){location.href=url(f.get('role'),f.get('code').trim().toUpperCase());return}
  const name=f.get('name'),team=Number(f.get('team'));
- try{if(host){join(g,id,name,team);broadcast()}else if(ready&&link?.open)link.send({type:'join',name,team});else notice('Подождите восстановления связи и нажмите ещё раз.')}catch(err){notice(err.message)}
+ try{if(host){join(g,id,name,team);if(e.submitter?.value==='start')advance(g,'start');broadcast()}else if(ready&&link?.open)link.send({type:'join',name,team});else notice('Подождите восстановления связи и нажмите ещё раз.')}catch(err){notice(err.message)}
 });
 stage.addEventListener('click',async e=>{
  const b=e.target.closest('button[data-act]');if(!b)return;
@@ -161,7 +161,7 @@ stage.addEventListener('click',async e=>{
  }
  if(!host)return;
  if((a==='end'||a==='skip')&&!confirm(a==='end'?'Завершить этот раунд?':'Пропустить этот вопрос без учёта в результатах?'))return;
- if(a==='reveal'&&state.phase==='poll'&&state.count<8&&!confirm('Ответили '+state.count+' из 8. Раскрыть полученные голоса?'))return;
+ if(a==='reveal'&&state.phase==='poll'&&state.count<state.players.length&&!confirm('Ответили '+state.count+' из '+state.players.length+'. Раскрыть полученные голоса?'))return;
  advance(g,a);notice();broadcast();
 });
 if(!room)landing();
