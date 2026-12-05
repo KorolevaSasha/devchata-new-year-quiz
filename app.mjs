@@ -50,13 +50,13 @@ function render(){
  stage.className=tv?'tv':'';
  if(!state)return;
  if(!tv&&!state.me){
-   if(!$('#register'))stage.innerHTML=title(host?'Ведущая и участница':'Комната '+room,'Как вас представить?')+registerForm();
+   if(!$('#register'))stage.innerHTML=title(host?'Ведущая и участница':'Комната '+room,'Как вас представить?')+registerForm()+(host?actions(button('solo','Начать без участниц',true)):'');
    return;
  }
  const list=arr=>arr.length?arr.map(i=>'<p>'+escape(polls[i])+'</p>').join(''):'<p>Таких ответов пока нет.</p>';
  switch(state.phase){
  case 'lobby':stage.innerHTML=lobby();break;
- case 'quiz':stage.innerHTML=quiz()+(host||tv?'<details><summary>Подключить участниц</summary>'+invites()+(host?actions('<a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'):'')+'</details>':'');break;
+ case 'quiz':stage.innerHTML=quiz()+((host||tv)&&!g?.solo?'<details><summary>Подключить участниц</summary>'+invites()+(host?actions('<a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'):'')+'</details>':'');break;
  case 'poll':stage.innerHTML=poll();break;
  case 'scores':stage.innerHTML=title('Обмен поколениями','Наши результаты')+'<div class="columns">'+state.scores.map(s=>'<section><p>'+s.name+'</p><div class="result">'+(s.pct===null?'—':s.pct+'%')+'</div><h3>'+s.rank+'</h3><p>'+s.hits+' из '+s.n+' оценённых</p></section>').join('')+'</div>'+(host?actions(button('start','Перейти к голосованию')):'');break;
  case 'summary':stage.innerHTML=title('Стрём или норм?','Как совпали наши взгляды')+'<p class="result">'+(state.summary.pct===null?'—':state.summary.pct+'%')+'</p><p>Совпадение ответов в парах «мама и дочка» по раскрытым вопросам.</p><div class="columns"><section><h3>Самые спорные</h3>'+list(state.summary.split)+'</section><section><h3>Все восемь заодно</h3>'+list(state.summary.unanimous)+'</section></div>'+(host?actions(button('next','Открыть поздравление')):'');break;
@@ -138,7 +138,7 @@ function connect(){
  }
 }
 function landing(){
- stage.innerHTML='<p class="kicker">Новогодняя вечеринка · 2027</p><div class="star">✧ ✦ ✧</div><h1>Девчата</h1><p class="subtitle">Женское счастье</p><div class="band"></div>'+actions(button('create','Я ведущая · создать комнату'))+'<details><summary>Войти по коду комнаты</summary><form id="enter" class="form"><label>Код комнаты<input name="code" required pattern="[A-Za-z0-9]{8}" maxlength="8" autocapitalize="characters"></label><label>Экран<select name="role"><option value="player">Участница</option><option value="tv">Телевизор</option></select></label><button>Войти</button></form></details>';
+ stage.innerHTML='<p class="kicker">Новогодняя вечеринка · 2027</p><div class="star">✧ ✦ ✧</div><h1>Девчата</h1><p class="subtitle">Женское счастье</p><div class="band"></div>'+actions(button('solo','Начать без участниц'),button('create','Я ведущая · создать комнату',true))+'<details><summary>Войти по коду комнаты</summary><form id="enter" class="form"><label>Код комнаты<input name="code" required pattern="[A-Za-z0-9]{8}" maxlength="8" autocapitalize="characters"></label><label>Экран<select name="role"><option value="player">Участница</option><option value="tv">Телевизор</option></select></label><button>Войти</button></form></details>';
 }
 document.addEventListener('submit',e=>{
  e.preventDefault();const f=new FormData(e.target);
@@ -149,9 +149,17 @@ document.addEventListener('submit',e=>{
 stage.addEventListener('click',async e=>{
  const b=e.target.closest('button[data-act]');if(!b)return;
  const a=b.dataset.act;
- if(a==='create'){
+ if(a==='create'||a==='solo'){
    const code=crypto.randomUUID().replaceAll('-','').slice(0,8).toUpperCase();
-   localStorage.setItem('devchata27:'+code+':game',JSON.stringify(createGame()));location.href=url('host',code);return;
+   const game=createGame();
+   if(a==='solo'){
+     game.solo=true;
+     const tester=crypto.randomUUID();
+     localStorage.setItem('devchata27:'+code+':identity',JSON.stringify(tester));
+     join(game,tester,'Ведущая',0);
+     advance(game,'start');
+   }
+   localStorage.setItem('devchata27:'+code+':game',JSON.stringify(game));location.href=url('host',code);return;
  }
  if(a==='copytv'){try{await navigator.clipboard.writeText(url('tv'));notice('Ссылка на экран ТВ скопирована.')}catch{notice(url('tv'))}return}
  if(a==='good'||a==='bad'){
@@ -169,6 +177,7 @@ else if(!/^[A-Z0-9]{8}$/.test(room)||!['host','tv','player'].includes(role)||hos
 else {
  stage.innerHTML=title('Комната '+room,'Соединяемся…')+'<p>Оставьте экран ведущей открытым. Подключение повторяется автоматически.</p>';
  function startRoom(){
+   if(host&&g.solo){status('Пробная игра');state=view(g,id);render();return}
    if(host){status('Подключаем комнату…');state=view(g,id);render()}
    connect();
  }
