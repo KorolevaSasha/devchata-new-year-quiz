@@ -1,0 +1,161 @@
+import {questions,polls} from './content.mjs';
+import {teams,createGame,join,vote,advance,view} from './game.mjs';
+const $=s=>document.querySelector(s), stage=$('#stage'), params=new URLSearchParams(location.search);
+const room=(params.get('room')||'').toUpperCase(), role=params.get('role')||'player';
+const host=role==='host', tv=role==='tv', key='devchata27:'+room+':';
+const load=k=>JSON.parse(localStorage.getItem(key+k)||'null'), save=(k,v)=>localStorage.setItem(key+k,JSON.stringify(v));
+let id=load('identity')||crypto.randomUUID();save('identity',id);
+let g=host?load('game'):null, state=null, peer=null, link=null, ready=false, lastContact=0, attempt=0, error='', sockets=new Map();
+const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const button=(a,label,light=false,disabled=false)=>'<button data-act="'+a+'" class="'+(light?'light':'')+'" '+(disabled?'disabled':'')+'>'+label+'</button>';
+const actions=(...items)=>'<div class="actions">'+items.join('')+'</div>';
+function url(r,code=room){const u=new URL(location.pathname,location.origin);u.searchParams.set('room',code);u.searchParams.set('role',r);return u.href}
+function status(s){$('#status').textContent=s}
+function notice(s=''){error=s;$('#notice').textContent=s}
+function title(k,h){return '<p class="kicker">'+k+'</p><h2>'+h+'</h2>'}
+function registerForm(){return '<form id="register" class="form"><label>Ваше имя<input name="name" required maxlength="32" autocomplete="given-name"></label><label>Команда<select name="team"><option value="0">Мама</option><option value="1">Дочка</option></select></label><button>Занять место</button></form>'}
+function invites(){const q=qrcode(0,'M');q.addData(url('player'));q.make();return '<img class="qr" alt="QR-код для входа с телефона" src="'+q.createDataURL(7,28)+'"><p>Код комнаты <strong class="room">'+room+'</strong></p><a class="invite" href="'+url('player')+'">Ссылка для участниц</a>'}
+function lobby(){
+  return title('Новогодняя вечеринка','Собираемся вместе')+(host||tv?invites():'')+
+    (host?'<div class="actions"><a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'+button('copytv','Скопировать ссылку ТВ',true)+'</div>':'')+
+    '<div class="columns">'+teams.map((team,t)=>'<section><h3>'+team+' · '+state.players.filter(p=>p.team===t).length+'/'+[3,5][t]+'</h3><p>'+state.players.filter(p=>p.team===t).map(p=>escape(p.name)).join(', ')+'</p></section>').join('')+'</div>'+
+    (host?actions(button('start','Начать обмен поколениями',false,state.players.length!==8)):'<p>Ведущая начнёт игру, когда все соберутся.</p>');
+}
+function controls(){
+  if(!host)return '';
+  const quiz=state.phase==='quiz';
+  let buttons=state.open?(quiz?[button('one','Засчитать · 1 балл'),button('zero','Не засчитать · 0',true)]:[button('next','Следующий вопрос')]):[button('reveal',quiz?'Показать ответ':'Раскрыть голоса')];
+  return actions(...buttons)+ '<details><summary>Управление раундом</summary>'+actions(button('skip','Пропустить вопрос',true),button('end','Завершить раунд',true))+'</details>';
+}
+function quiz(){
+  const q=questions[state.i];stage.classList.add(q.team?'soviet':'zoom');
+  return '<p class="kicker">'+(q.team?'Отвечают дочки':'Отвечают мамы')+' · '+(Math.floor(state.i/2)+1)+' / 18</p><p>'+q.block+'</p><h2>'+q.title+'</h2>'+
+    (q.image?'<img class="photo" src="'+q.image+'" alt="Предмет для угадывания">':state.i<24?'<p>Что означает это слово?</p>':'')+
+    (state.open?'<p class="answer">'+q.answer+'</p>':'')+controls();
+}
+function poll(){
+ let html=title('Стрём или норм? · '+(state.i+1)+' / 18',escape(polls[state.i]));
+ if(state.open){
+   html+='<div class="columns">'+teams.map((team,t)=>{
+     const rows=state.ballots.filter(r=>r.team===t);
+     return '<section><h3>'+team+'</h3><p>Стрём · '+rows.filter(r=>r.value==='Стрём').length+' &nbsp; Норм · '+rows.filter(r=>r.value==='Норм').length+'</p>'+rows.map(r=>'<div class="ballot"><strong>'+escape(r.name)+'</strong><span>'+(r.value??'Пропуск')+'</span></div>').join('')+'</section>';
+   }).join('')+'</div>';
+ }else{
+   if(!tv)html+=actions(button('bad','Стрём',state.mine!=='Стрём'),button('good','Норм',state.mine!=='Норм'))+'<p>'+(state.mine?'Ваш ответ принят: '+state.mine:'Выберите свой ответ')+'</p>';
+   html+='<p>Проголосовали '+state.count+' из '+state.players.length+'</p>';
+ }
+ return html+controls();
+}
+function render(){
+ stage.className=tv?'tv':'';
+ if(!state)return;
+ if(!tv&&!state.me){
+   if(!$('#register'))stage.innerHTML=title(host?'Ведущая и участница':'Комната '+room,'Как вас представить?')+registerForm();
+   return;
+ }
+ const list=arr=>arr.length?arr.map(i=>'<p>'+escape(polls[i])+'</p>').join(''):'<p>Таких ответов пока нет.</p>';
+ switch(state.phase){
+ case 'lobby':stage.innerHTML=lobby();break;
+ case 'quiz':stage.innerHTML=quiz();break;
+ case 'poll':stage.innerHTML=poll();break;
+ case 'scores':stage.innerHTML=title('Обмен поколениями','Наши результаты')+'<div class="columns">'+state.scores.map(s=>'<section><p>'+s.name+'</p><div class="result">'+(s.pct===null?'—':s.pct+'%')+'</div><h3>'+s.rank+'</h3><p>'+s.hits+' из '+s.n+' оценённых</p></section>').join('')+'</div>'+(host?actions(button('start','Перейти к голосованию')):'');break;
+ case 'summary':stage.innerHTML=title('Стрём или норм?','Как совпали наши взгляды')+'<p class="result">'+(state.summary.pct===null?'—':state.summary.pct+'%')+'</p><p>Совпадение ответов в парах «мама и дочка» по раскрытым вопросам.</p><div class="columns"><section><h3>Самые спорные</h3>'+list(state.summary.split)+'</section><section><h3>Все восемь заодно</h3>'+list(state.summary.unanimous)+'</section></div>'+(host?actions(button('next','Открыть поздравление')):'');break;
+ case 'final':stage.innerHTML='<div class="star">✧ ✦ ✧</div><div class="band"></div><h1 class="celebrate">Девчата.<br>С Новым 2027 годом!</h1><p class="subtitle">За наше женское счастье!</p><div class="band"></div>';break;
+ }
+}
+function broadcast(){
+ save('game',g);state=view(g,id);render();
+ for(const [c,who] of sockets){if(c.open&&who)c.send({type:'state',state:view(g,who==='tv'?null:who)})}
+}
+function accept(c,msg){
+ if(!msg||typeof msg!=='object')return;
+ if(msg.type==='hello'&&!sockets.get(c)&& (msg.id==='tv'||/^[\da-f-]{36}$/i.test(msg.id))){
+   sockets.set(c,msg.id);c.send({type:'state',state:view(g,msg.id)});return;
+ }
+ const who=sockets.get(c);if(!who)return;
+ if(msg.type==='ping'){c.send({type:'pong'});return}
+ if(who==='tv')return;
+ try{
+   if(msg.type==='join')join(g,who,msg.name,msg.team);
+   else if(msg.type==='vote')vote(g,who,msg.i,msg.value);
+   else return;
+   broadcast();
+ }catch(e){c.send({type:'error',text:e.message})}
+}
+function sendPending(){
+ const p=load('pending');
+ if(!p||host||tv||!state||!link?.open)return;
+ if(state.phase!=='poll'||state.i!==p.i||state.open||state.mine===p.value)save('pending',null);
+ else link.send(p);
+}
+let retryAt=0, timersStarted=false;
+function dial(){
+ if(!peer?.open||host||link||Date.now()<retryAt)return;
+ const c=peer.connect('devchata27-'+room,{reliable:true});link=c;attempt=Date.now();
+ c.on('open',()=>{lastContact=Date.now();c.send({type:'hello',id:tv?'tv':id})});
+ c.on('data',msg=>{
+   if(link!==c)return;
+   lastContact=Date.now();
+   if(msg.type==='state'){state=msg.state;ready=true;status('В комнате · '+room);notice();render();sendPending()}
+   else if(msg.type==='error')notice(msg.text);
+ });
+ function lost(){if(link!==c)return;link=null;ready=false;retryAt=Date.now()+1500;status('Восстанавливаем связь…')}
+ c.on('close',lost);c.on('error',lost);
+}
+function connect(){
+ const p=host?new Peer('devchata27-'+room):new Peer();peer=p;
+ p.on('connection',c=>{
+   if(!host){c.close();return}
+   sockets.set(c,null);c.on('data',m=>accept(c,m));c.on('close',()=>sockets.delete(c));c.on('error',()=>sockets.delete(c));
+ });
+ p.on('open',()=>{if(host){ready=true;status('Комната открыта · '+room);broadcast()}else dial()});
+ p.on('disconnected',()=>status('Восстанавливаем связь…'));
+ p.on('error',e=>{
+   if(e.type==='unavailable-id'&&host){ready=false;status('Комната занята или переподключается');}
+   else if(!ready)status('Ожидаем связь с комнатой '+room);
+ });
+ if(!timersStarted){timersStarted=true;setInterval(()=>{
+   if(peer.destroyed){connect();return}
+   if(peer.disconnected){try{peer.reconnect()}catch{}}
+   if(!host){
+     if(link&&((!link.open&&Date.now()-attempt>10000)||(link.open&&Date.now()-lastContact>16000))){const old=link;link=null;ready=false;old.close();status('Восстанавливаем связь…')}
+     if(link?.open){link.send({type:'ping'});sendPending()}else dial();
+   }
+ },3000)}
+}
+function landing(){
+ stage.innerHTML='<p class="kicker">Новогодняя вечеринка · 2027</p><div class="star">✧ ✦ ✧</div><h1>Девчата</h1><p class="subtitle">Женское счастье</p><div class="band"></div><p>Три мамы, пять дочек и час на то, чтобы узнать друг друга заново.</p>'+actions(button('create','Я ведущая · создать комнату'))+'<details><summary>Войти по коду комнаты</summary><form id="enter" class="form"><label>Код комнаты<input name="code" required pattern="[A-Za-z0-9]{8}" maxlength="8" autocapitalize="characters"></label><label>Экран<select name="role"><option value="player">Участница</option><option value="tv">Телевизор</option></select></label><button>Войти</button></form></details>';
+}
+document.addEventListener('submit',e=>{
+ e.preventDefault();const f=new FormData(e.target);
+ if(e.target.id==='enter'){location.href=url(f.get('role'),f.get('code').trim().toUpperCase());return}
+ const name=f.get('name'),team=Number(f.get('team'));
+ try{if(host){join(g,id,name,team);broadcast()}else if(ready&&link?.open)link.send({type:'join',name,team});else notice('Подождите восстановления связи и нажмите ещё раз.')}catch(err){notice(err.message)}
+});
+stage.addEventListener('click',async e=>{
+ const b=e.target.closest('button[data-act]');if(!b)return;
+ const a=b.dataset.act;
+ if(a==='create'){
+   const code=crypto.randomUUID().replaceAll('-','').slice(0,8).toUpperCase();
+   localStorage.setItem('devchata27:'+code+':game',JSON.stringify(createGame()));location.href=url('host',code);return;
+ }
+ if(a==='copytv'){try{await navigator.clipboard.writeText(url('tv'));notice('Ссылка на экран ТВ скопирована.')}catch{notice(url('tv'))}return}
+ if(a==='good'||a==='bad'){
+   const value=a==='good'?'Норм':'Стрём';
+   if(host){vote(g,id,state.i,value);broadcast()}else{save('pending',{type:'vote',value,i:state.i});sendPending();notice('Отправляем ответ…')}
+   return;
+ }
+ if(!host||!ready)return;
+ if((a==='end'||a==='skip')&&!confirm(a==='end'?'Завершить этот раунд?':'Пропустить этот вопрос без учёта в результатах?'))return;
+ if(a==='reveal'&&state.phase==='poll'&&state.count<8&&!confirm('Ответили '+state.count+' из 8. Раскрыть полученные голоса?'))return;
+ advance(g,a);notice();broadcast();
+});
+if(!room)landing();
+else if(!/^[A-Z0-9]{8}$/.test(room)||!['host','tv','player'].includes(role)||host&&!g){stage.innerHTML=title('Вход в игру','Проверьте ссылку')+'<p>Откройте QR-код на экране ведущей.</p><a href="./">На главную</a>'}
+else {
+ stage.innerHTML=title('Комната '+room,'Соединяемся…')+'<p>Оставьте экран ведущей открытым. Подключение повторяется автоматически.</p>';
+ if(host&&navigator.locks){navigator.locks.request(key+'host',{ifAvailable:true},async lock=>{
+   if(!lock){stage.innerHTML=title('Комната '+room,'Пульт уже открыт в другой вкладке');return}
+   connect();await new Promise(()=>{});
+ })}else connect();
+}
