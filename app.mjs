@@ -1,3 +1,4 @@
+import {roomRelay} from './relay.mjs';
 import {questions,polls} from './content.mjs';
 import {teams,createGame,join,vote,advance,view} from './game.mjs?v=3';
 const $=s=>document.querySelector(s), stage=$('#stage'), params=new URLSearchParams(location.search);
@@ -6,15 +7,17 @@ const host=role==='host', tv=role==='tv', key='devchata27:'+room+':';
 const load=k=>JSON.parse(localStorage.getItem(key+k)||'null'), save=(k,v)=>localStorage.setItem(key+k,JSON.stringify(v));
 let id=load('identity')||crypto.randomUUID();save('identity',id);
 let g=host?load('game'):null, state=null, peer=null, link=null, ready=false, lastContact=0, attempt=0, error='', sockets=new Map();
+let invitation=location.hash.slice(1),relay=null,viaRelay=false,relaySeen=0;
+const transport=()=>viaRelay?relay:link;
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button=(a,label,light=false,disabled=false)=>'<button data-act="'+a+'" class="'+(light?'light':'')+'" '+(disabled?'disabled':'')+'>'+label+'</button>';
 const actions=(...items)=>'<div class="actions">'+items.join('')+'</div>';
-function url(r,code=room){const u=new URL(location.pathname,location.origin);u.searchParams.set('room',code);u.searchParams.set('role',r);return u.href}
+function url(r,code=room){const u=new URL(location.pathname,location.origin);u.searchParams.set('room',code);u.searchParams.set('role',r);if(code===room&&r!=='host'&&invitation)u.hash=invitation;return u.href}
 function status(s){$('#status').textContent=s}
 function notice(s=''){error=s;$('#notice').textContent=s}
 function title(k,h){return '<p class="kicker">'+k+'</p><h2>'+h+'</h2>'}
 function registerForm(){return '<form id="register" class="form"><label>Ваше имя<input name="name" required maxlength="32" autocomplete="given-name"></label><label>Команда<select name="team"><option value="0">Мама</option><option value="1">Дочка</option></select></label>'+(host?'<button value="start">Начать игру</button><button class="light">Собрать участниц по QR-коду</button>':'<button>Занять место</button>')+'</form>'}
-function invites(){if(host&&!peer?.open)return '<p>QR-код появится, когда комната будет доступна для входа.</p>';const q=qrcode(0,'M');q.addData(url('player'));q.make();return '<img class="qr" alt="QR-код для входа с телефона" src="'+q.createDataURL(7,28)+'"><p>Код комнаты <strong class="room">'+room+'</strong></p><a class="invite" href="'+url('player')+'">Ссылка для участниц</a>'}
+function invites(){if(host&&(!ready||!invitation))return '<p>Готовим QR-код для входа через интернет…</p>';const q=qrcode(0,'M');q.addData(url('player'));q.make();return '<img class="qr" alt="QR-код для входа с телефона" src="'+q.createDataURL(7,28)+'"><p>Код комнаты <strong class="room">'+room+'</strong></p><a class="invite" href="'+url('player')+'">Ссылка для участниц</a>'}
 function lobby(){
   return title('Новогодняя вечеринка','Собираемся вместе')+(host?actions(button('start','Начать игру')):'')+(host||tv?invites():'')+
     (host?'<div class="actions"><a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'+button('copytv','Скопировать ссылку ТВ',true)+'</div>':'')+
@@ -69,7 +72,7 @@ function broadcast(){
 }
 function accept(c,msg){
  if(!msg||typeof msg!=='object')return;
- if(msg.type==='hello'&&!sockets.get(c)&& (msg.id==='tv'||/^[\da-f-]{36}$/i.test(msg.id))){
+ if(msg.type==='hello'&&(!sockets.get(c)||sockets.get(c)===msg.id)&& (msg.id==='tv'||/^[\da-f-]{36}$/i.test(msg.id))){
    sockets.set(c,msg.id);c.send({type:'state',state:view(g,msg.id)});return;
  }
  const who=sockets.get(c);if(!who)return;
@@ -82,24 +85,25 @@ function accept(c,msg){
    broadcast();
  }catch(e){c.send({type:'error',text:e.message})}
 }
+function sendEntry(){
+ if(state?.me){save('entry',null);return}
+ const entry=load('entry');if(entry&&ready&&transport()?.open)transport().send(entry);
+}
 function sendPending(){
  const p=load('pending');
- if(!p||host||tv||!state||!link?.open)return;
+ if(!p||host||tv||!state||!transport()?.open)return;
  if(state.phase!=='poll'||state.i!==p.i||state.open||state.mine===p.value)save('pending',null);
- else link.send(p);
+ else transport().send(p);
 }
 let retryAt=0, timersStarted=false, signalAttempt=0;
 function dial(){
- if(!peer?.open||host||link||Date.now()<retryAt)return;
+ if(!peer?.open||host||viaRelay||link||Date.now()<retryAt)return;
  const c=peer.connect('devchata27-'+room,{reliable:true});link=c;attempt=Date.now();
  c.on('open',()=>{lastContact=Date.now();c.send({type:'hello',id:tv?'tv':id})});
  c.on('data',msg=>{
-   if(link!==c)return;
+   if(link!==c||viaRelay)return;
    lastContact=Date.now();
-   if(msg.type==='state'){state=msg.state;ready=true;status('В комнате · '+room);notice();render();sendPending();
-     const entry=load('entry');
-     if(state.me)save('entry',null);
-     else if(entry&&!tv)c.send(entry)}
+   if(msg.type==='state'){state=msg.state;ready=true;status('В комнате · '+room);notice();render();sendPending();sendEntry()}
    else if(msg.type==='error'){save('entry',null);notice(msg.text)}
  });
  function lost(){if(link!==c)return;link=null;ready=false;retryAt=Date.now()+1500;status('Восстанавливаем связь…')}
@@ -115,17 +119,12 @@ function connect(){
  p.on('open',()=>{if(host){ready=true;status('Комната открыта · '+room);broadcast()}else dial()});
  p.on('disconnected',()=>{
    if(peer!==p)return;
-   if(host){ready=false;render()}
-   if(host||!ready)status('Подключаемся к серверу комнаты…');
+   if((host&&!invitation)||!ready)status('Подключаемся к серверу комнаты…');
  });
  p.on('error',e=>{
    if(peer!==p)return;
    if(e.type==='unavailable-id'&&host){ready=false;status('Комната занята или переподключается');}
-   else if(e.type==='peer-unavailable'&&!host&&!ready){
-     const old=link;link=null;old?.close();retryAt=Date.now()+1500;
-     status('Пульт ведущей пока недоступен');
-     notice('Оставьте вкладку ведущей открытой и сверьте код комнаты: '+room+'. Повторяем вход автоматически.');
-   }else if(!ready)status('Ожидаем связь с комнатой '+room);
+   else if(!ready&&!viaRelay)status('Ожидаем связь с комнатой '+room);
  });
  function recover(){
    if(peer.destroyed||(!peer.open&&!peer.disconnected&&Date.now()-signalAttempt>20000)){
@@ -134,7 +133,7 @@ function connect(){
      connect();return;
    }
    if(peer.disconnected){signalAttempt=Date.now();try{peer.reconnect()}catch{}}
-   if(!host){
+   if(!host&&!viaRelay){
      if(link&&((!link.open&&Date.now()-attempt>35000)||(link.open&&Date.now()-lastContact>16000))){const old=link;link=null;ready=false;old.close();status('Восстанавливаем связь…')}
      if(link?.open){link.send({type:'ping'});sendPending()}else dial();
    }
@@ -153,9 +152,8 @@ document.addEventListener('submit',e=>{
  if(e.target.id==='enter'){location.href=url(f.get('role'),f.get('code').trim().toUpperCase());return}
  const name=f.get('name'),team=Number(f.get('team'));
  try{if(host){join(g,id,name,team);if(e.submitter?.value==='start')advance(g,'start');broadcast()}else{
-   const entry={type:'join',name,team};save('entry',entry);
-   if(ready&&link?.open)link.send(entry);
-   else notice('Имя сохранено на телефоне. Когда пульт ведущей ответит, вы войдёте автоматически.');
+   save('entry',{type:'join',name,team});
+   if(ready)sendEntry();else notice('Имя сохранено. Вы войдёте автоматически, когда пульт ответит.');
  }}catch(err){notice(err.message)}
 });
 stage.addEventListener('click',async e=>{
@@ -195,8 +193,32 @@ else {
      stage.innerHTML=title('Комната '+room,'Как вас представить?')+registerForm();
      const entry=load('entry');if(entry){const form=$('#register');form.elements.name.value=entry.name;form.elements.team.value=String(entry.team)}
      status('Ищем пульт ведущей…');
-     setTimeout(()=>{if(!ready)notice('Пульт пока не ответил. Оставьте его открытым, подключите телефон и ноутбук к одной сети Wi-Fi и проверьте код '+room+'. Вход повторяется автоматически.')},18000);
    }
+   roomRelay({room,host,storeKey:key+'relayKeys',invite:invitation,
+     onInvite(pub){invitation=pub;render()},
+     onListening(){if(host){ready=true;status('Комната открыта · '+room);render()}},
+     onIdle(c){sockets.delete(c)},
+     onPacket(c,msg){
+       if(host){accept(c,msg);return}
+       if(ready&&!viaRelay)return;
+       relaySeen=Date.now();
+       if(msg.type==='state'){
+         viaRelay=true;ready=true;const old=link;link=null;old?.close();
+         state=msg.state;status('В комнате · '+room);notice();render();sendPending();sendEntry();
+       }else if(msg.type==='error'){save('entry',null);notice(msg.text)}
+     }
+   }).then(c=>{
+     if(!c)return;
+     relay=c;
+     function tick(){
+       if(viaRelay&&Date.now()-relaySeen>16000){viaRelay=false;ready=false;status('Повторяем подключение…')}
+       if(!relay.open||ready&&!viaRelay)return;
+       relay.send({type:viaRelay?'ping':'hello',id:tv?'tv':id});
+       if(viaRelay)sendPending();
+     }
+     setInterval(tick,2500);tick();
+   }).catch(()=>{});
+   if(!host)setTimeout(()=>{if(!ready)notice('Проверьте, что пульт ведущей открыт. Обновите его и отсканируйте QR-код ещё раз.')},15000);
    connect();
  }
  if(host&&navigator.locks){navigator.locks.request(key+'host',{ifAvailable:true},async lock=>{
