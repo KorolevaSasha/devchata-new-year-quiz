@@ -7,17 +7,19 @@ const host=role==='host', tv=role==='tv', key='devchata27:'+room+':';
 const load=k=>JSON.parse(localStorage.getItem(key+k)||'null'), save=(k,v)=>localStorage.setItem(key+k,JSON.stringify(v));
 let id=load('identity')||crypto.randomUUID();save('identity',id);
 let g=host?load('game'):null, state=null, peer=null, link=null, ready=false, lastContact=0, attempt=0, error='', sockets=new Map();
-let invitation=location.hash.slice(1),relay=null,viaRelay=false,relaySeen=0;
+const fromLink=params.get('invite')||location.hash.slice(1);
+let invitation=/^[\w-]{87}$/.test(fromLink)?fromLink:load('invite')||'',relay=null,viaRelay=false,relaySeen=0;
+if(!host&&invitation)save('invite',invitation);
 const transport=()=>viaRelay?relay:link;
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button=(a,label,light=false,disabled=false)=>'<button data-act="'+a+'" class="'+(light?'light':'')+'" '+(disabled?'disabled':'')+'>'+label+'</button>';
 const actions=(...items)=>'<div class="actions">'+items.join('')+'</div>';
-function url(r,code=room){const u=new URL(location.pathname,location.origin);u.searchParams.set('room',code);u.searchParams.set('role',r);if(code===room&&r!=='host'&&invitation)u.hash=invitation;return u.href}
+function url(r,code=room){const u=new URL(location.pathname,location.origin);u.searchParams.set('v','7');u.searchParams.set('room',code);u.searchParams.set('role',r);if(code===room&&r!=='host'&&invitation)u.searchParams.set('invite',invitation);return u.href}
 function status(s){$('#status').textContent=s}
 function notice(s=''){error=s;$('#notice').textContent=s}
 function title(k,h){return '<p class="kicker">'+k+'</p><h2>'+h+'</h2>'}
 function registerForm(){return '<form id="register" class="form"><label>Ваше имя<input name="name" required maxlength="32" autocomplete="given-name"></label><label>Команда<select name="team"><option value="0">Мама</option><option value="1">Дочка</option></select></label>'+(host?'<button value="start">Начать игру</button><button class="light">Собрать участниц по QR-коду</button>':'<button>Занять место</button>')+'</form>'}
-function invites(){if(host&&(!ready||!invitation))return '<p>Готовим QR-код для входа через интернет…</p>';const q=qrcode(0,'M');q.addData(url('player'));q.make();return '<img class="qr" alt="QR-код для входа с телефона" src="'+q.createDataURL(7,28)+'"><p>Код комнаты <strong class="room">'+room+'</strong></p><a class="invite" href="'+url('player')+'">Ссылка для участниц</a>'}
+function invites(){if(host&&(!ready||!invitation))return '<p>Готовим QR-код для входа через интернет…</p>';const q=qrcode(0,'M');q.addData(url('player'));q.make();return '<img class="qr" alt="QR-код для входа с телефона" src="'+q.createDataURL(7,28)+'"><p>Код комнаты <strong class="room">'+room+'</strong></p><a class="invite" href="'+url('player')+'">Ссылка для участниц</a>'+actions(button('copyinvite','Скопировать приглашение',true))}
 function lobby(){
   return title('Новогодняя вечеринка','Собираемся вместе')+(host?actions(button('start','Начать игру')):'')+(host||tv?invites():'')+
     (host?'<div class="actions"><a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'+button('copytv','Скопировать ссылку ТВ',true)+'</div>':'')+
@@ -59,11 +61,15 @@ function render(){
  const list=arr=>arr.length?arr.map(i=>'<p>'+escape(polls[i])+'</p>').join(''):'<p>Таких ответов пока нет.</p>';
  switch(state.phase){
  case 'lobby':stage.innerHTML=lobby();break;
- case 'quiz':stage.innerHTML=quiz()+((host||tv)&&!g?.solo?'<details><summary>Подключить участниц</summary>'+invites()+(host?actions('<a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'):'')+'</details>':'');break;
+ case 'quiz':stage.innerHTML=quiz();break;
  case 'poll':stage.innerHTML=poll();break;
  case 'scores':stage.innerHTML=title('Обмен поколениями','Наши результаты')+'<div class="columns">'+state.scores.map(s=>'<section><p>'+s.name+'</p><div class="result">'+(s.pct===null?'—':s.pct+'%')+'</div><h3>'+s.rank+'</h3><p>'+s.hits+' из '+s.n+' оценённых</p></section>').join('')+'</div>'+(host?actions(button('start','Перейти к голосованию')):'');break;
  case 'summary':stage.innerHTML=title('Стрём или норм?','Как совпали наши взгляды')+'<p class="result">'+(state.summary.pct===null?'—':state.summary.pct+'%')+'</p><p>Совпадение ответов в парах «мама и дочка» по раскрытым вопросам.</p><div class="columns"><section><h3>Самые спорные</h3>'+list(state.summary.split)+'</section><section><h3>Все восемь заодно</h3>'+list(state.summary.unanimous)+'</section></div>'+(host?actions(button('next','Открыть поздравление')):'');break;
  case 'final':stage.innerHTML='<div class="star">✧ ✦ ✧</div><div class="band"></div><h1 class="celebrate">Девчата.<br>С Новым 2027 годом!</h1><p class="subtitle">За наше женское счастье!</p><div class="band"></div>';break;
+ }
+ if((host||tv)&&['quiz','poll','scores'].includes(state.phase)){
+   if(g?.solo)stage.insertAdjacentHTML('beforeend',actions(button('online','Подключить участниц',true)));
+   else stage.insertAdjacentHTML('beforeend','<details><summary>Подключить участниц</summary>'+invites()+(host?actions('<a class="btn light" href="'+url('tv')+'" target="_blank" rel="noopener">Открыть экран ТВ</a>'):'')+'</details>');
  }
 }
 function broadcast(){
@@ -171,6 +177,8 @@ stage.addEventListener('click',async e=>{
    }
    localStorage.setItem('devchata27:'+code+':game',JSON.stringify(game));location.href=url('host',code);return;
  }
+ if(a==='online'&&host&&g.solo){g.solo=false;save('game',g);location.reload();return}
+ if(a==='copyinvite'){try{await navigator.clipboard.writeText(url('player'));notice('Приглашение скопировано. Отправьте его участнице.')}catch{notice(url('player'))}return}
  if(a==='copytv'){try{await navigator.clipboard.writeText(url('tv'));notice('Ссылка на экран ТВ скопирована.')}catch{notice(url('tv'))}return}
  if(a==='good'||a==='bad'){
    const value=a==='good'?'Норм':'Стрём';
@@ -218,7 +226,7 @@ else {
      }
      setInterval(tick,2500);tick();
    }).catch(()=>{});
-   if(!host)setTimeout(()=>{if(!ready)notice('Проверьте, что пульт ведущей открыт. Обновите его и отсканируйте QR-код ещё раз.')},15000);
+   if(!host)setTimeout(()=>{if(!ready)notice('Пульт комнаты '+room+' пока не ответил. Продолжаем подключение. На пульте можно открыть «Подключить участниц» и сверить код комнаты.')},15000);
    connect();
  }
  if(host&&navigator.locks){navigator.locks.request(key+'host',{ifAvailable:true},async lock=>{
